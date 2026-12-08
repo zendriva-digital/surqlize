@@ -50,7 +50,7 @@ function normaliseDuration(text) {
   }
   return out;
 }
-var AFTER_TYPE = /\s+(FLEXIBLE|DEFAULT|VALUE|READONLY|REFERENCE|ASSERT|PERMISSIONS|COMMENT)\b/i;
+var AFTER_TYPE = /\s+(FLEXIBLE|DEFAULT|VALUE|COMPUTED|READONLY|REFERENCE|ASSERT|PERMISSIONS|COMMENT)\b/i;
 var RULES = [
   // `DEFINE FIELD x ON TABLE t` is stored as `DEFINE FIELD x ON t`
   [/\bON\s+TABLE\s+/gi, "ON "],
@@ -4109,7 +4109,16 @@ function unrestorableAccess(down) {
 }
 
 // src/migrator/diff.ts
+var printedDefinitions;
 function diff(definitions, current, options = {}) {
+  printedDefinitions = options.printed;
+  try {
+    return compare(definitions, current, options);
+  } finally {
+    printedDefinitions = void 0;
+  }
+}
+function compare(definitions, current, options) {
   const drafts = [];
   const schemas = definitions.filter(isTableSchema);
   const entities = definitions.filter(isDatabaseEntity);
@@ -4499,7 +4508,19 @@ function storedName(name) {
   return name.replace(/\[\*\]/g, ".*");
 }
 function same(a, b) {
-  return canonicalise(a) === canonicalise(b);
+  if (canonicalise(a) === canonicalise(b)) return true;
+  if (!printedDefinitions) return false;
+  const left = printedDefinitions.get(printedKey(a)) ?? a;
+  const right = printedDefinitions.get(printedKey(b)) ?? b;
+  return canonicalise(left) === canonicalise(right);
+}
+function printedKey(statement) {
+  return canonicalise(
+    statement.replace(
+      /^(\s*DEFINE\s+\w+)\s+(?:OVERWRITE|IF\s+NOT\s+EXISTS)\s+/i,
+      "$1 "
+    )
+  );
 }
 
 // src/migrator/introspect.ts
@@ -4535,10 +4556,96 @@ async function introspect(surreal) {
   return { tables: tables2, entities };
 }
 
+// src/migrator/printed.ts
+var EMPTY = {
+  tables: {},
+  entities: {
+    analyzer: {},
+    param: {},
+    function: {},
+    sequence: {},
+    access: {},
+    config: {}
+  }
+};
+var ENTITY_KEYS2 = {
+  FUNCTION: "functions",
+  ANALYZER: "analyzers",
+  PARAM: "params",
+  SEQUENCE: "sequences"
+};
+var HEAD = /^DEFINE\s+(TABLE|FIELD|INDEX|EVENT|FUNCTION|ANALYZER|PARAM|SEQUENCE)\s+(?:OVERWRITE\s+|IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)(?:\s+ON\s+(?:TABLE\s+)?([^\s;]+))?/i;
+function bare(name) {
+  return name.replace(/^`(.*)`$/, "$1").replace(/^⟨(.*)⟩$/, "$1").replace(/\[\*\]/g, ".*");
+}
+async function readScratch(inScratch) {
+  const info2 = await inScratch("INFO FOR DB;");
+  const database = info2[1] ?? {};
+  const names2 = Object.keys(database.tables ?? {});
+  const details = names2.length ? await inScratch(names2.map((name) => `INFO FOR TABLE ${name};`).join("\n")) : [];
+  const tables2 = {};
+  names2.forEach((name, index) => {
+    const table = details[index + 1] ?? {};
+    tables2[name] = {
+      name,
+      definition: database.tables?.[name] ?? "",
+      fields: table.fields ?? {},
+      indexes: table.indexes ?? {},
+      events: table.events ?? {}
+    };
+  });
+  return { database, tables: tables2 };
+}
+function printedText(statement, stored) {
+  const head = statement.match(HEAD);
+  if (!head) return void 0;
+  const kind = (head[1] ?? "").toUpperCase();
+  const name = bare(head[2] ?? "");
+  const table = stored.tables[bare(head[3] ?? "")];
+  if (kind === "TABLE") return stored.tables[name]?.definition;
+  if (kind === "FIELD") return table?.fields[name];
+  if (kind === "INDEX") return table?.indexes[name];
+  if (kind === "EVENT") return table?.events[name];
+  const entities = stored.database[ENTITY_KEYS2[kind] ?? ""] ?? {};
+  return entities[name.replace(/^fn::/, "").replace(/^\$/, "")];
+}
+async function printedByDatabase(surreal, schemas) {
+  const declared = diff(schemas, EMPTY);
+  const statements = declared.up.filter(
+    (statement) => !/^DEFINE\s+ACCESS\b/i.test(statement)
+  );
+  const printed = /* @__PURE__ */ new Map();
+  if (statements.length === 0) return printed;
+  const [home] = await surreal.query("RETURN session::db();");
+  if (typeof home !== "string" || home === "") {
+    throw new Error(
+      "The session has no database selected, so there is none to return to"
+    );
+  }
+  const scratch = `surqlize_printed_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e9).toString(36)}`;
+  const inScratch = (sql) => surreal.query(`USE DB ${scratch};
+${sql}
+USE DB ${home};`);
+  try {
+    await surreal.query(`DEFINE DATABASE ${scratch};`);
+    await inScratch(statements.join("\n"));
+    const stored = await readScratch(inScratch);
+    for (const statement of statements) {
+      const text = printedText(statement, stored);
+      if (text) printed.set(printedKey(statement), text);
+    }
+  } finally {
+    await surreal.query(`USE DB ${home};
+REMOVE DATABASE IF EXISTS ${scratch};`).catch(() => void 0);
+  }
+  return printed;
+}
+
 // src/migrator/migrate.ts
 async function plan(surreal, schemas, options = {}) {
   const current = await introspect(surreal);
-  const result = diff(schemas, current, options);
+  const printed = options.compareAsPrinted && !options.printed ? await printedByDatabase(surreal, schemas) : options.printed;
+  const result = diff(schemas, current, { ...options, printed });
   return { ...result, hasChanges: result.up.length > 0 };
 }
 async function migrate(surreal, schemas, options = {}) {

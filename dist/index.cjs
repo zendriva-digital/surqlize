@@ -6586,15 +6586,357 @@ var init_lookup = __esm({
   }
 });
 
+// src/schema/ddl/condition.ts
+function simplifyCondition(condition) {
+  return simplify(condition.trim()).text;
+}
+function simplify(text2) {
+  const { operands, joins } = split(text2);
+  if (operands.length === 1) {
+    const only = operands[0];
+    return isWrapped(only) ? simplify(only.slice(1, -1).trim()) : { text: collapse(only) };
+  }
+  const parts = operands.map((operand) => {
+    if (!isWrapped(operand)) return collapse(operand);
+    const inner = simplify(operand.slice(1, -1).trim());
+    if (!inner.join) return inner.text;
+    const redundant = inner.join === "AND" || joins.every((j) => j === "OR");
+    return redundant ? inner.text : `(${inner.text})`;
+  });
+  const mixed = joins.includes("AND") && joins.includes("OR");
+  const joined = parts.map(
+    (part, i) => i ? ` ${joins[i - 1]} ${part}` : part
+  );
+  return { text: joined.join(""), join: mixed ? "OR" : joins[0] };
+}
+function split(text2) {
+  const operands = [];
+  const joins = [];
+  let start = 0;
+  for (const { i, char, depth } of unquoted(text2)) {
+    if (i < start || depth !== 0 || char !== " ") continue;
+    const join2 = JOIN.exec(text2.slice(i, i + 5));
+    if (!join2) continue;
+    operands.push(text2.slice(start, i).trim());
+    joins.push(join2[1]);
+    start = i + join2[0].length;
+  }
+  operands.push(text2.slice(start).trim());
+  return { operands, joins };
+}
+function isWrapped(text2) {
+  return text2.startsWith("(") && closing(text2, 0) === text2.length - 1;
+}
+function closing(text2, open) {
+  for (const { i, char, depth } of unquoted(text2.slice(open))) {
+    if (char === ")" && depth === 0) return open + i;
+  }
+  return -1;
+}
+function* unquoted(text2) {
+  let depth = 0;
+  for (let i = 0; i < text2.length; i++) {
+    const char = text2[i];
+    if (QUOTES.includes(char)) {
+      i = endOfQuote(text2, i);
+      continue;
+    }
+    if (char === ")") depth--;
+    yield { i, char, depth };
+    if (char === "(") depth++;
+  }
+}
+function endOfQuote(text2, open) {
+  for (let i = open + 1; i < text2.length; i++) {
+    if (text2[i] === "\\") i++;
+    else if (text2[i] === text2[open]) return i;
+  }
+  return text2.length;
+}
+function collapse(text2) {
+  for (let i = 0; i < text2.length - 1; i++) {
+    if (text2[i] !== "(" || text2[i + 1] !== "(") continue;
+    const outer = closing(text2, i);
+    if (outer !== -1 && closing(text2, i + 1) === outer - 1) {
+      return collapse(
+        text2.slice(0, i) + text2.slice(i + 1, outer) + text2.slice(outer + 1)
+      );
+    }
+  }
+  return text2;
+}
+var JOIN, QUOTES;
+var init_condition = __esm({
+  "src/schema/ddl/condition.ts"() {
+    "use strict";
+    JOIN = /^ (AND|OR) /;
+    QUOTES = ["'", '"', "`"];
+  }
+});
+
+// src/schema/ddl/permissions.ts
+function isWhereRule(value2) {
+  return value2 instanceof WhereRule;
+}
+function where(build) {
+  return new WhereRule(build);
+}
+function authenticatedAs(authTable, ...related) {
+  return {
+    where(build) {
+      return new WhereRule(
+        build,
+        authTable,
+        related
+      );
+    }
+  };
+}
+function variable(ctx, name, type) {
+  return actionable({
+    [__ctx]: ctx,
+    [__type]: type,
+    [__display]: () => `$${name}`
+  });
+}
+function unavailable(scope, name) {
+  throw new OrmError(
+    `$${name} is not available in the permissions of a ${scope}: use it in a field's permissions`
+  );
+}
+function literal2(value2) {
+  if (value2 instanceof import_surrealdb19.RecordId) return `(${value2.toString()})`;
+  return typeof value2 === "string" ? stringLiteral(value2) : inlineValue(value2);
+}
+function stringLiteral(value2) {
+  const quoted = JSON.stringify(value2);
+  if (value2.includes("'")) return quoted;
+  const body = quoted.slice(1, -1).replace(/\\\\|\\"/g, (pair) => pair === '\\"' ? '"' : pair);
+  return `'${body}'`;
+}
+function renderWhere(rule, scope, env) {
+  const tables2 = { ...env.tables };
+  for (const table2 of [rule.auth, ...rule.related]) {
+    if (table2) tables2[table2.tb] = table2;
+  }
+  const id = /* @__PURE__ */ Symbol();
+  const ctx = { orm: { tables: tables2 }, id };
+  const row = actionable({
+    [__ctx]: ctx,
+    [__type]: tables2[env.tb]?.schema ?? t_exports.object({}),
+    [__display]: () => "$this"
+  });
+  const field = (name) => {
+    const value2 = variable(ctx, name, t_exports.any());
+    return scope === "field" ? value2 : unavailable(scope, name);
+  };
+  const variables = {
+    auth: variable(
+      ctx,
+      "auth",
+      rule.auth ? new RecordType(rule.auth.tb) : t_exports.object({})
+    ),
+    session: variable(ctx, "session", SESSION),
+    token: variable(ctx, "token", t_exports.object({})),
+    access: variable(ctx, "access", t_exports.option(t_exports.string())),
+    // Lazily, so a table's rule is only refused when it reads one.
+    get value() {
+      return field("value");
+    },
+    get before() {
+      return field("before");
+    },
+    get after() {
+      return field("after");
+    }
+  };
+  const condition = rule.build(
+    row,
+    variables
+  );
+  return simplifyCondition(
+    condition[__display](
+      displayContext({ var: literal2, variables: {}, contextId: id })
+    )
+  );
+}
+function guard(rule) {
+  const trimmed = rule.trim();
+  if (/^(FULL|NONE)$/i.test(trimmed)) return trimmed.toUpperCase();
+  if (/^WHERE\b/i.test(trimmed)) return trimmed;
+  return `WHERE ${trimmed}`;
+}
+function renderPermissions(rules, scope, env) {
+  if (typeof rules === "string") return `PERMISSIONS ${rules}`;
+  const allowed = scope === "field" ? FIELD_OPERATIONS : TABLE_OPERATIONS;
+  const clauses = [];
+  for (const [operation, rule] of Object.entries(rules)) {
+    if (rule === void 0) continue;
+    if (!allowed.includes(operation)) {
+      throw new OrmError(
+        `A ${scope} has no ${operation} permission: use ${allowed.join(", ")}`
+      );
+    }
+    const sql = isWhereRule(rule) ? `WHERE ${renderWhere(rule, scope, env)}` : guard(rule);
+    clauses.push(`FOR ${operation} ${sql}`);
+  }
+  return clauses.length ? `PERMISSIONS ${clauses.join(", ")}` : "";
+}
+var import_surrealdb19, TABLE_OPERATIONS, FIELD_OPERATIONS, SESSION, WhereRule;
+var init_permissions = __esm({
+  "src/schema/ddl/permissions.ts"() {
+    "use strict";
+    import_surrealdb19 = require("surrealdb");
+    init_error();
+    init_types();
+    init_utils();
+    init_actionable();
+    init_condition();
+    TABLE_OPERATIONS = [
+      "select",
+      "create",
+      "update",
+      "delete"
+    ];
+    FIELD_OPERATIONS = ["select", "create", "update"];
+    SESSION = t_exports.object({
+      ac: t_exports.option(t_exports.string()),
+      db: t_exports.option(t_exports.string()),
+      ns: t_exports.option(t_exports.string()),
+      id: t_exports.uuid(),
+      ip: t_exports.option(t_exports.string()),
+      or: t_exports.option(t_exports.string()),
+      rd: t_exports.option(t_exports.record()),
+      tk: t_exports.option(t_exports.object({})),
+      exp: t_exports.option(t_exports.int())
+    });
+    WhereRule = class {
+      constructor(build, auth, related = []) {
+        this.build = build;
+        this.auth = auth;
+        this.related = related;
+      }
+    };
+  }
+});
+
+// src/schema/ddl/syntax.ts
+function ident(name) {
+  return PLAIN.test(name) ? name : (0, import_surrealdb20.escapeIdent)(name);
+}
+function fieldPath(path) {
+  return path.split(".").map((segment) => {
+    let name = segment;
+    let wildcards = "";
+    while (name.endsWith("[*]")) {
+      name = name.slice(0, -3);
+      wildcards += "[*]";
+    }
+    return ident(name) + wildcards;
+  }).join(".");
+}
+function quote(value2, mark = "'") {
+  const text2 = value2.replaceAll("\\", "\\\\");
+  if (mark === "'" && value2.includes("'") && !value2.includes('"')) {
+    return `"${text2}"`;
+  }
+  return `${mark}${text2.split(mark).join(`\\${mark}`)}${mark}`;
+}
+var import_surrealdb20, PLAIN;
+var init_syntax = __esm({
+  "src/schema/ddl/syntax.ts"() {
+    "use strict";
+    import_surrealdb20 = require("surrealdb");
+    PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  }
+});
+
+// src/schema/ddl/print-type.ts
+function printSurqlType(type, inline = false) {
+  return printComposite(type, inline) ?? (type instanceof ObjectType && inline ? printObject(type) : null) ?? LEAF_TYPES.find(([cls]) => type instanceof cls)?.[1] ?? // GraphType and anything else added later: `any` is the only safe
+  // fallback, and it is never wrong — just less precise than it could be.
+  "any";
+}
+function printComposite(type, inline) {
+  if (type instanceof OptionType) {
+    return `option<${printSurqlType(type.schema, inline)}>`;
+  }
+  if (type instanceof SetType) {
+    return `set<${printSurqlType(type.schema)}${bound(type.max)}>`;
+  }
+  if (type instanceof ArrayType) return printArray(type);
+  if (type instanceof RecordType) {
+    const tb = type.tb;
+    if (tb === void 0) return "record";
+    return `record<${(Array.isArray(tb) ? tb : [tb]).map(ident).join(" | ")}>`;
+  }
+  if (type instanceof GeometryType) {
+    return type.kind ? `geometry<${type.kind}>` : "geometry";
+  }
+  if (type instanceof UnionType) return printMembers(type.schema, " | ");
+  if (type instanceof LiteralType) {
+    const value2 = type.value;
+    return typeof value2 === "string" ? quote(value2) : String(value2);
+  }
+  return null;
+}
+function printArray(type) {
+  const schema = type.schema;
+  if (Array.isArray(schema)) return `[${printMembers(schema, ", ")}]`;
+  return `array<${printSurqlType(schema)}${bound(type.max)}>`;
+}
+function printMembers(members, separator) {
+  const printed = members.map((member) => printSurqlType(member, true));
+  return (separator === " | " ? [...new Set(printed)] : printed).join(
+    separator
+  );
+}
+function printObject(type) {
+  const fields = Object.entries(
+    type.schema
+  ).map(([key, field]) => `${ident(key)}: ${printSurqlType(field, true)}`);
+  return `{ ${fields.join(", ")} }`;
+}
+function bound(max) {
+  return max === void 0 ? "" : `, ${max}`;
+}
+var LEAF_TYPES;
+var init_print_type = __esm({
+  "src/schema/ddl/print-type.ts"() {
+    "use strict";
+    init_classes();
+    init_syntax();
+    LEAF_TYPES = [
+      [IntType, "int"],
+      [FloatType, "float"],
+      [DecimalType, "decimal"],
+      [NumberType, "number"],
+      [StringType, "string"],
+      [BoolType, "bool"],
+      [DateType, "datetime"],
+      [UuidType, "uuid"],
+      [DurationType, "duration"],
+      [BytesType, "bytes"],
+      [PointType, "geometry<point>"],
+      [ObjectType, "object"],
+      // SurrealDB has no `range<T>` — only a bare `range`.
+      [RangeType, "range"],
+      [NullType, "null"],
+      [NoneType, "none"],
+      [AnyType, "any"]
+    ];
+  }
+});
+
 // src/schema/table.ts
 function table(tb, fields, model) {
   return new TableSchema(tb, fields, model);
 }
-var import_surrealdb19, TableSchema;
+var import_surrealdb21, TableSchema;
 var init_table = __esm({
   "src/schema/table.ts"() {
     "use strict";
-    import_surrealdb19 = require("surrealdb");
+    import_surrealdb21 = require("surrealdb");
     init_error();
     init_types();
     init_classes();
@@ -6602,6 +6944,8 @@ var init_table = __esm({
     init_actionable();
     init_model();
     init_validation();
+    init_permissions();
+    init_print_type();
     init_table_ddl();
     init_model_type();
     TableSchema = class _TableSchema {
@@ -6680,14 +7024,36 @@ var init_table = __esm({
       rawComputedStatements(overwrite = false) {
         return Object.entries(this._computed).filter(([, def]) => def.expression instanceof SurqlExpression).map(([name, def]) => [
           name,
-          `DEFINE FIELD ${overwrite ? "OVERWRITE " : ""}${(0, import_surrealdb19.escapeIdent)(name)} ON TABLE ${(0, import_surrealdb19.escapeIdent)(this.tb)} COMPUTED ${def.expression.sql.trim()};`
+          `${this.computedHead(name, def, overwrite)} ${def.expression.sql.trim()}${this.computedTail(def)};`
         ]);
+      }
+      /**
+       * The start of a computed field's definition, up to and including
+       * `COMPUTED`. The declared type is part of it, so the database checks what
+       * the expression yields instead of accepting anything.
+       */
+      computedHead(name, def, overwrite) {
+        return `DEFINE FIELD ${overwrite ? "OVERWRITE " : ""}${(0, import_surrealdb21.escapeIdent)(name)} ON TABLE ${(0, import_surrealdb21.escapeIdent)(this.tb)} TYPE ${printSurqlType(def.type)} COMPUTED`;
+      }
+      /** The permissions and comment the computed field's type carries, if any. */
+      computedTail(def) {
+        const { permissions, comment } = def.type.ddl;
+        const parts = [];
+        if (permissions) {
+          const clause = renderPermissions(permissions, "field", {
+            tb: this.tb,
+            tables: {}
+          });
+          if (clause) parts.push(clause);
+        }
+        if (comment) parts.push(`COMMENT '${comment.replaceAll("'", "\\'")}'`);
+        return parts.length ? ` ${parts.join(" ")}` : "";
       }
       // biome-ignore lint/suspicious/noExplicitAny: accepts an ORM over any tables
       computedStatements(orm2) {
         return Object.entries(this._computed).map(([name, def]) => {
           if (def.expression instanceof SurqlExpression) {
-            return `DEFINE FIELD OVERWRITE ${(0, import_surrealdb19.escapeIdent)(name)} ON TABLE ${(0, import_surrealdb19.escapeIdent)(this.tb)} COMPUTED ${def.expression.sql.trim()}`;
+            return `${this.computedHead(name, def, true)} ${def.expression.sql.trim()}${this.computedTail(def)}`;
           }
           const id = /* @__PURE__ */ Symbol();
           const row = actionable({
@@ -6699,7 +7065,7 @@ var init_table = __esm({
           const sql = expression[__display](
             displayContext({ var: inlineValue, variables: {}, contextId: id })
           );
-          return `DEFINE FIELD OVERWRITE ${(0, import_surrealdb19.escapeIdent)(name)} ON TABLE ${(0, import_surrealdb19.escapeIdent)(this.tb)} COMPUTED (${sql})`;
+          return `${this.computedHead(name, def, true)} (${sql})${this.computedTail(def)}`;
         });
       }
       // A table is immutable (`computed()` returns a new one), so what it derives
@@ -6845,11 +7211,11 @@ var init_table = __esm({
 // src/schema/orm.ts
 function typeFromValue(value2) {
   if (isWorkable(value2)) return value2[__type];
-  if (value2 instanceof import_surrealdb20.RecordId) return t_exports.record(String(value2.table));
+  if (value2 instanceof import_surrealdb22.RecordId) return t_exports.record(String(value2.table));
   if (value2 instanceof Date) return t_exports.date();
-  if (value2 instanceof import_surrealdb20.Duration) return t_exports.duration();
-  if (value2 instanceof import_surrealdb20.Uuid) return t_exports.uuid();
-  if (value2 instanceof import_surrealdb20.GeometryPoint) return t_exports.point();
+  if (value2 instanceof import_surrealdb22.Duration) return t_exports.duration();
+  if (value2 instanceof import_surrealdb22.Uuid) return t_exports.uuid();
+  if (value2 instanceof import_surrealdb22.GeometryPoint) return t_exports.point();
   if (value2 === null) return t_exports.null();
   if (value2 === void 0) return t_exports.none();
   switch (typeof value2) {
@@ -6888,11 +7254,11 @@ function orm(surreal, ...args) {
   const lookup = createLookupFromSchemas(tables2);
   return new Orm(surreal, mapped, lookup);
 }
-var import_surrealdb20, Orm;
+var import_surrealdb22, Orm;
 var init_orm = __esm({
   "src/schema/orm.ts"() {
     "use strict";
-    import_surrealdb20 = require("surrealdb");
+    import_surrealdb22 = require("surrealdb");
     init_error();
     init_api();
     init_batch();
@@ -6981,20 +7347,20 @@ var init_orm = __esm({
       }
       // Method
       select(tb, id) {
-        if (tb instanceof import_surrealdb20.RecordId) return new SelectQuery(this, tb);
+        if (tb instanceof import_surrealdb22.RecordId) return new SelectQuery(this, tb);
         if (Array.isArray(tb)) return new SelectQuery(this, tb);
         if (isWorkable(tb))
           return new SelectQuery(this, tb);
         if (id === void 0) return new SelectQuery(this, tb);
-        return new SelectQuery(this, new import_surrealdb20.RecordId(tb, id));
+        return new SelectQuery(this, new import_surrealdb22.RecordId(tb, id));
       }
       // Method
       live(tb, id) {
-        if (tb instanceof import_surrealdb20.RecordId) return new LiveQuery(this, tb);
+        if (tb instanceof import_surrealdb22.RecordId) return new LiveQuery(this, tb);
         if (isWorkable(tb))
           return new LiveQuery(this, tb);
         if (id === void 0) return new LiveQuery(this, tb);
-        return new LiveQuery(this, new import_surrealdb20.RecordId(tb, id));
+        return new LiveQuery(this, new import_surrealdb22.RecordId(tb, id));
       }
       // Method
       create(tb, id) {
@@ -7006,27 +7372,27 @@ var init_orm = __esm({
       }
       // Method
       update(tb, id) {
-        if (tb instanceof import_surrealdb20.RecordId) return new UpdateQuery(this, tb);
+        if (tb instanceof import_surrealdb22.RecordId) return new UpdateQuery(this, tb);
         if (isWorkable(tb))
           return new UpdateQuery(this, tb);
         if (id === void 0) return new UpdateQuery(this, tb);
-        return new UpdateQuery(this, new import_surrealdb20.RecordId(tb, id));
+        return new UpdateQuery(this, new import_surrealdb22.RecordId(tb, id));
       }
       // Method
       delete(tb, id) {
-        if (tb instanceof import_surrealdb20.RecordId) return new DeleteQuery(this, tb);
+        if (tb instanceof import_surrealdb22.RecordId) return new DeleteQuery(this, tb);
         if (isWorkable(tb))
           return new DeleteQuery(this, tb);
         if (id === void 0) return new DeleteQuery(this, tb);
-        return new DeleteQuery(this, new import_surrealdb20.RecordId(tb, id));
+        return new DeleteQuery(this, new import_surrealdb22.RecordId(tb, id));
       }
       // Method
       upsert(tb, id) {
-        if (tb instanceof import_surrealdb20.RecordId) return new UpsertQuery(this, tb);
+        if (tb instanceof import_surrealdb22.RecordId) return new UpsertQuery(this, tb);
         if (isWorkable(tb))
           return new UpsertQuery(this, tb);
         if (id === void 0) return new UpsertQuery(this, tb);
-        return new UpsertQuery(this, new import_surrealdb20.RecordId(tb, id));
+        return new UpsertQuery(this, new import_surrealdb22.RecordId(tb, id));
       }
       // Method
       relate(edge2, from, to) {
@@ -8247,32 +8613,8 @@ function api(path, methods) {
 // src/schema/ddl/define.ts
 init_edge();
 
-// src/schema/ddl/syntax.ts
-var import_surrealdb21 = require("surrealdb");
-var PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-function ident(name) {
-  return PLAIN.test(name) ? name : (0, import_surrealdb21.escapeIdent)(name);
-}
-function fieldPath(path) {
-  return path.split(".").map((segment) => {
-    let name = segment;
-    let wildcards = "";
-    while (name.endsWith("[*]")) {
-      name = name.slice(0, -3);
-      wildcards += "[*]";
-    }
-    return ident(name) + wildcards;
-  }).join(".");
-}
-function quote(value2, mark = "'") {
-  const text2 = value2.replaceAll("\\", "\\\\");
-  if (mark === "'" && value2.includes("'") && !value2.includes('"')) {
-    return `"${text2}"`;
-  }
-  return `${mark}${text2.split(mark).join(`\\${mark}`)}${mark}`;
-}
-
 // src/schema/ddl/event-ddl.ts
+init_syntax();
 function defineEvent(tableName, event, options = {}) {
   const parts = ["DEFINE EVENT"];
   if (options.overwrite) parts.push("OVERWRITE");
@@ -8360,6 +8702,7 @@ function collectionDepth(type) {
 }
 
 // src/schema/ddl/index-ddl.ts
+init_syntax();
 var HNSW_DEFAULTS = {
   dist: "EUCLIDEAN",
   type: "F32",
@@ -8448,300 +8791,10 @@ function hnswClause(hnsw) {
   ];
 }
 
-// src/schema/ddl/permissions.ts
-var import_surrealdb22 = require("surrealdb");
-init_error();
-init_types();
-init_utils();
-init_actionable();
-
-// src/schema/ddl/condition.ts
-var JOIN = /^ (AND|OR) /;
-function simplifyCondition(condition) {
-  return simplify(condition.trim()).text;
-}
-function simplify(text2) {
-  const { operands, joins } = split(text2);
-  if (operands.length === 1) {
-    const only = operands[0];
-    return isWrapped(only) ? simplify(only.slice(1, -1).trim()) : { text: collapse(only) };
-  }
-  const parts = operands.map((operand) => {
-    if (!isWrapped(operand)) return collapse(operand);
-    const inner = simplify(operand.slice(1, -1).trim());
-    if (!inner.join) return inner.text;
-    const redundant = inner.join === "AND" || joins.every((j) => j === "OR");
-    return redundant ? inner.text : `(${inner.text})`;
-  });
-  const mixed = joins.includes("AND") && joins.includes("OR");
-  const joined = parts.map(
-    (part, i) => i ? ` ${joins[i - 1]} ${part}` : part
-  );
-  return { text: joined.join(""), join: mixed ? "OR" : joins[0] };
-}
-function split(text2) {
-  const operands = [];
-  const joins = [];
-  let start = 0;
-  for (const { i, char, depth } of unquoted(text2)) {
-    if (i < start || depth !== 0 || char !== " ") continue;
-    const join2 = JOIN.exec(text2.slice(i, i + 5));
-    if (!join2) continue;
-    operands.push(text2.slice(start, i).trim());
-    joins.push(join2[1]);
-    start = i + join2[0].length;
-  }
-  operands.push(text2.slice(start).trim());
-  return { operands, joins };
-}
-function isWrapped(text2) {
-  return text2.startsWith("(") && closing(text2, 0) === text2.length - 1;
-}
-function closing(text2, open) {
-  for (const { i, char, depth } of unquoted(text2.slice(open))) {
-    if (char === ")" && depth === 0) return open + i;
-  }
-  return -1;
-}
-function* unquoted(text2) {
-  let depth = 0;
-  for (let i = 0; i < text2.length; i++) {
-    const char = text2[i];
-    if (QUOTES.includes(char)) {
-      i = endOfQuote(text2, i);
-      continue;
-    }
-    if (char === ")") depth--;
-    yield { i, char, depth };
-    if (char === "(") depth++;
-  }
-}
-var QUOTES = ["'", '"', "`"];
-function endOfQuote(text2, open) {
-  for (let i = open + 1; i < text2.length; i++) {
-    if (text2[i] === "\\") i++;
-    else if (text2[i] === text2[open]) return i;
-  }
-  return text2.length;
-}
-function collapse(text2) {
-  for (let i = 0; i < text2.length - 1; i++) {
-    if (text2[i] !== "(" || text2[i + 1] !== "(") continue;
-    const outer = closing(text2, i);
-    if (outer !== -1 && closing(text2, i + 1) === outer - 1) {
-      return collapse(
-        text2.slice(0, i) + text2.slice(i + 1, outer) + text2.slice(outer + 1)
-      );
-    }
-  }
-  return text2;
-}
-
-// src/schema/ddl/permissions.ts
-var TABLE_OPERATIONS = [
-  "select",
-  "create",
-  "update",
-  "delete"
-];
-var FIELD_OPERATIONS = ["select", "create", "update"];
-var SESSION = t_exports.object({
-  ac: t_exports.option(t_exports.string()),
-  db: t_exports.option(t_exports.string()),
-  ns: t_exports.option(t_exports.string()),
-  id: t_exports.uuid(),
-  ip: t_exports.option(t_exports.string()),
-  or: t_exports.option(t_exports.string()),
-  rd: t_exports.option(t_exports.record()),
-  tk: t_exports.option(t_exports.object({})),
-  exp: t_exports.option(t_exports.int())
-});
-var WhereRule = class {
-  constructor(build, auth, related = []) {
-    this.build = build;
-    this.auth = auth;
-    this.related = related;
-  }
-};
-function isWhereRule(value2) {
-  return value2 instanceof WhereRule;
-}
-function where(build) {
-  return new WhereRule(build);
-}
-function authenticatedAs(authTable, ...related) {
-  return {
-    where(build) {
-      return new WhereRule(
-        build,
-        authTable,
-        related
-      );
-    }
-  };
-}
-function variable(ctx, name, type) {
-  return actionable({
-    [__ctx]: ctx,
-    [__type]: type,
-    [__display]: () => `$${name}`
-  });
-}
-function unavailable(scope, name) {
-  throw new OrmError(
-    `$${name} is not available in the permissions of a ${scope}: use it in a field's permissions`
-  );
-}
-function literal2(value2) {
-  if (value2 instanceof import_surrealdb22.RecordId) return `(${value2.toString()})`;
-  return typeof value2 === "string" ? stringLiteral(value2) : inlineValue(value2);
-}
-function stringLiteral(value2) {
-  const quoted = JSON.stringify(value2);
-  if (value2.includes("'")) return quoted;
-  const body = quoted.slice(1, -1).replace(/\\\\|\\"/g, (pair) => pair === '\\"' ? '"' : pair);
-  return `'${body}'`;
-}
-function renderWhere(rule, scope, env) {
-  const tables2 = { ...env.tables };
-  for (const table2 of [rule.auth, ...rule.related]) {
-    if (table2) tables2[table2.tb] = table2;
-  }
-  const id = /* @__PURE__ */ Symbol();
-  const ctx = { orm: { tables: tables2 }, id };
-  const row = actionable({
-    [__ctx]: ctx,
-    [__type]: tables2[env.tb]?.schema ?? t_exports.object({}),
-    [__display]: () => "$this"
-  });
-  const field = (name) => {
-    const value2 = variable(ctx, name, t_exports.any());
-    return scope === "field" ? value2 : unavailable(scope, name);
-  };
-  const variables = {
-    auth: variable(
-      ctx,
-      "auth",
-      rule.auth ? new RecordType(rule.auth.tb) : t_exports.object({})
-    ),
-    session: variable(ctx, "session", SESSION),
-    token: variable(ctx, "token", t_exports.object({})),
-    access: variable(ctx, "access", t_exports.option(t_exports.string())),
-    // Lazily, so a table's rule is only refused when it reads one.
-    get value() {
-      return field("value");
-    },
-    get before() {
-      return field("before");
-    },
-    get after() {
-      return field("after");
-    }
-  };
-  const condition = rule.build(
-    row,
-    variables
-  );
-  return simplifyCondition(
-    condition[__display](
-      displayContext({ var: literal2, variables: {}, contextId: id })
-    )
-  );
-}
-function guard(rule) {
-  const trimmed = rule.trim();
-  if (/^(FULL|NONE)$/i.test(trimmed)) return trimmed.toUpperCase();
-  if (/^WHERE\b/i.test(trimmed)) return trimmed;
-  return `WHERE ${trimmed}`;
-}
-function renderPermissions(rules, scope, env) {
-  if (typeof rules === "string") return `PERMISSIONS ${rules}`;
-  const allowed = scope === "field" ? FIELD_OPERATIONS : TABLE_OPERATIONS;
-  const clauses = [];
-  for (const [operation, rule] of Object.entries(rules)) {
-    if (rule === void 0) continue;
-    if (!allowed.includes(operation)) {
-      throw new OrmError(
-        `A ${scope} has no ${operation} permission: use ${allowed.join(", ")}`
-      );
-    }
-    const sql = isWhereRule(rule) ? `WHERE ${renderWhere(rule, scope, env)}` : guard(rule);
-    clauses.push(`FOR ${operation} ${sql}`);
-  }
-  return clauses.length ? `PERMISSIONS ${clauses.join(", ")}` : "";
-}
-
-// src/schema/ddl/print-type.ts
-init_classes();
-function printSurqlType(type, inline = false) {
-  return printComposite(type, inline) ?? (type instanceof ObjectType && inline ? printObject(type) : null) ?? LEAF_TYPES.find(([cls]) => type instanceof cls)?.[1] ?? // GraphType and anything else added later: `any` is the only safe
-  // fallback, and it is never wrong — just less precise than it could be.
-  "any";
-}
-function printComposite(type, inline) {
-  if (type instanceof OptionType) {
-    return `option<${printSurqlType(type.schema, inline)}>`;
-  }
-  if (type instanceof SetType) {
-    return `set<${printSurqlType(type.schema)}${bound(type.max)}>`;
-  }
-  if (type instanceof ArrayType) return printArray(type);
-  if (type instanceof RecordType) {
-    const tb = type.tb;
-    if (tb === void 0) return "record";
-    return `record<${(Array.isArray(tb) ? tb : [tb]).map(ident).join(" | ")}>`;
-  }
-  if (type instanceof GeometryType) {
-    return type.kind ? `geometry<${type.kind}>` : "geometry";
-  }
-  if (type instanceof UnionType) return printMembers(type.schema, " | ");
-  if (type instanceof LiteralType) {
-    const value2 = type.value;
-    return typeof value2 === "string" ? quote(value2) : String(value2);
-  }
-  return null;
-}
-function printArray(type) {
-  const schema = type.schema;
-  if (Array.isArray(schema)) return `[${printMembers(schema, ", ")}]`;
-  return `array<${printSurqlType(schema)}${bound(type.max)}>`;
-}
-function printMembers(members, separator) {
-  const printed = members.map((member) => printSurqlType(member, true));
-  return (separator === " | " ? [...new Set(printed)] : printed).join(
-    separator
-  );
-}
-function printObject(type) {
-  const fields = Object.entries(
-    type.schema
-  ).map(([key, field]) => `${ident(key)}: ${printSurqlType(field, true)}`);
-  return `{ ${fields.join(", ")} }`;
-}
-function bound(max) {
-  return max === void 0 ? "" : `, ${max}`;
-}
-var LEAF_TYPES = [
-  [IntType, "int"],
-  [FloatType, "float"],
-  [DecimalType, "decimal"],
-  [NumberType, "number"],
-  [StringType, "string"],
-  [BoolType, "bool"],
-  [DateType, "datetime"],
-  [UuidType, "uuid"],
-  [DurationType, "duration"],
-  [BytesType, "bytes"],
-  [PointType, "geometry<point>"],
-  [ObjectType, "object"],
-  // SurrealDB has no `range<T>` — only a bare `range`.
-  [RangeType, "range"],
-  [NullType, "null"],
-  [NoneType, "none"],
-  [AnyType, "any"]
-];
-
 // src/schema/ddl/define.ts
+init_permissions();
+init_print_type();
+init_syntax();
 function environment(tb, options, schema) {
   return {
     tb,
@@ -8922,6 +8975,7 @@ function literal3(value2, expression = false) {
 
 // src/schema/ddl/entities.ts
 init_error();
+init_syntax();
 function analyzer(name, options) {
   return {
     kind: "analyzer",
@@ -9167,6 +9221,10 @@ function toSurql(schema) {
   return `${schema.statements.map((s) => s.sql).join("\n")}
 `;
 }
+
+// src/schema/ddl/index.ts
+init_permissions();
+init_print_type();
 
 // src/schema/index.ts
 init_edge();

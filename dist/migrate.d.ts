@@ -1,6 +1,6 @@
-import { E as EntityKind, D as DefinableSchema, a as DatabaseEntity } from './entities-lfGPxNww.js';
+import { E as EntityKind, D as DefinableSchema, a as DatabaseEntity } from './entities-DTizYNYE.js';
 import { SurrealSession } from 'surrealdb';
-import './standard-schema-BtCNboat.js';
+import './standard-schema-BQtaJimA.js';
 
 /**
  * Reducing `DEFINE` statements to a comparable form.
@@ -96,6 +96,24 @@ interface DiffOptions {
      * explicitly.
      */
     removeMissing?: boolean;
+    /**
+     * Compare each declared definition as the database prints it, not as it was
+     * written. `plan` and `migrate` fill {@link DiffOptions.printed} when this is
+     * set, by applying the declared schema to a scratch database on the same
+     * server and reading it back; the session must be allowed to define and
+     * remove a database.
+     *
+     * Without it the comparison relies on text rules, which cannot follow every
+     * way SurrealDB rewrites an expression, so an unchanged definition can be
+     * planned again.
+     */
+    compareAsPrinted?: boolean;
+    /**
+     * The text the database prints for each declared definition, from
+     * `printedByDatabase`. Set by `plan` and `migrate`; pass it yourself only
+     * when calling {@link diff} directly.
+     */
+    printed?: ReadonlyMap<string, string>;
 }
 /**
  * Compare a set of schemas against the database's current state.
@@ -174,4 +192,28 @@ declare function applied(surreal: SurrealSession): Promise<AppliedMigration[]>;
  */
 declare function checksum(statements: string[]): string;
 
-export { type AppliedMigration, type Change, type CurrentSchema, type CurrentTable, type Diff, type DiffOptions, MIGRATIONS_TABLE, type MigrationPlan, applied, canonicalise, checksum, diff, equivalent, introspect, migrate, plan, rollback };
+/**
+ * Declared definitions, keyed by {@link printedKey}, mapped to the text the
+ * database prints for them.
+ */
+type PrintedDefinitions = ReadonlyMap<string, string>;
+/**
+ * Ask the database how it prints every declared definition.
+ *
+ * SurrealDB rewrites the expressions it stores: `IN` becomes `INSIDE`,
+ * parentheses it does not need are dropped, a closure parameter gains its
+ * type, `option<T>` is printed as `none | T`. Text rules cannot follow every
+ * such rewrite, so a definition that was applied unchanged can still look
+ * different from what was declared. Here the declared definitions are applied
+ * to a scratch database on the same server and read back, which gives the
+ * exact text the server would store for them. The scratch database is removed
+ * before this returns, and the session is pointed back at its own database.
+ *
+ * Access methods are left out: the database hides their keys when read back.
+ *
+ * @param surreal - A session allowed to define and remove a database
+ * @param schemas - The tables, edges and entities the schema declares
+ */
+declare function printedByDatabase(surreal: SurrealSession, schemas: (DefinableSchema | DatabaseEntity)[]): Promise<PrintedDefinitions>;
+
+export { type AppliedMigration, type Change, type CurrentSchema, type CurrentTable, type Diff, type DiffOptions, MIGRATIONS_TABLE, type MigrationPlan, type PrintedDefinitions, applied, canonicalise, checksum, diff, equivalent, introspect, migrate, plan, printedByDatabase, rollback };

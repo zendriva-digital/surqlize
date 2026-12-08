@@ -1,4 +1,4 @@
-import { A as AbstractType, F as FieldDdl, T as TableSchema, E as EdgeSchema, R as RenderTables } from './standard-schema-BtCNboat.js';
+import { A as AbstractType, F as FieldDdl, T as TableSchema, E as EdgeSchema, R as RenderTables } from './standard-schema-BQtaJimA.cjs';
 
 /** One `DEFINE FIELD` statement's worth of information. */
 interface FlatField {

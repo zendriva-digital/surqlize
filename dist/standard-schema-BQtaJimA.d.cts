@@ -2313,6 +2313,14 @@ declare class TableSchema<Tb extends string = string, Fd extends TableFields = a
      * and so take part in schema generation and migrations like any other field.
      */
     rawComputedStatements(overwrite?: boolean): [name: string, sql: string][];
+    /**
+     * The start of a computed field's definition, up to and including
+     * `COMPUTED`. The declared type is part of it, so the database checks what
+     * the expression yields instead of accepting anything.
+     */
+    private computedHead;
+    /** The permissions and comment the computed field's type carries, if any. */
+    private computedTail;
     computedStatements(orm: Orm<any>): string[];
     private _fieldsCache?;
     private _schemaCache?;

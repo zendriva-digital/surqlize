@@ -7,10 +7,10 @@ var OrmError = class extends Error {
 };
 var ValidationError = class extends OrmError {
   constructor(issues, table, subject) {
-    const where = subject ?? (table === void 0 ? "data" : `data for table "${table}"`);
+    const where2 = subject ?? (table === void 0 ? "data" : `data for table "${table}"`);
     const count = `${issues.length} validation error${issues.length === 1 ? "" : "s"}`;
     super(
-      `Invalid ${where}: ${count}
+      `Invalid ${where2}: ${count}
 ${issues.map((i) => `  - ${i.message}`).join("\n")}`
     );
     this.issues = issues;
@@ -810,12 +810,12 @@ function expectedOf(type) {
   return Array.isArray(expected) ? expected.join(" or ") : expected;
 }
 function report(issues, path, expected, received) {
-  const where = path === "" ? "(root)" : path;
+  const where2 = path === "" ? "(root)" : path;
   issues.push({
-    path: where,
+    path: where2,
     expected,
     received,
-    message: `${where}: expected ${expected}, received ${describe(received)}`
+    message: `${where2}: expected ${expected}, received ${describe(received)}`
   });
 }
 var READ_ONLY = "undefined (computed fields are read-only)";
@@ -1424,13 +1424,13 @@ function edgeFilter(ctx, schema, cb) {
   return (dctx) => predicate[__display](dctx);
 }
 var MAX_RECURSION_DEPTH = 256;
-function checkBound(bound, label) {
-  if (!Number.isInteger(bound) || bound < 1 || bound > MAX_RECURSION_DEPTH) {
+function checkBound(bound2, label) {
+  if (!Number.isInteger(bound2) || bound2 < 1 || bound2 > MAX_RECURSION_DEPTH) {
     throw new OrmError(
-      `Recursion ${label} must be an integer between 1 and ${MAX_RECURSION_DEPTH}, received ${bound}`
+      `Recursion ${label} must be an integer between 1 and ${MAX_RECURSION_DEPTH}, received ${bound2}`
     );
   }
-  return bound;
+  return bound2;
 }
 function renderRecursionDepth(depth) {
   if (typeof depth === "number") return String(checkBound(depth, "depth"));
@@ -3055,14 +3055,14 @@ function functionTable(typeName) {
 // src/utils/actionable.ts
 function actionable(workable) {
   const table = functionTable(workable[__type].name);
-  const bound = /* @__PURE__ */ new Map();
+  const bound2 = /* @__PURE__ */ new Map();
   return new Proxy(table, {
     get(target, prop) {
       if (typeof prop === "symbol") {
         return workable[prop];
       }
       if (prop in target) {
-        let fn = bound.get(prop);
+        let fn = bound2.get(prop);
         if (fn === void 0) {
           const unbound = target[prop];
           if (typeof unbound !== "function") {
@@ -3071,7 +3071,7 @@ function actionable(workable) {
           fn = Object.assign(unbound.bind(workable), {
             valueOf: () => actionable(workableGet(workable, prop))
           });
-          bound.set(prop, fn);
+          bound2.set(prop, fn);
         }
         return fn;
       }
@@ -3346,6 +3346,319 @@ function edge(from, tb, to, fields) {
   return new EdgeSchema(from, tb, to, fields);
 }
 
+// src/schema/ddl/permissions.ts
+import { RecordId as RecordId2 } from "surrealdb";
+
+// src/schema/ddl/condition.ts
+var JOIN = /^ (AND|OR) /;
+function simplifyCondition(condition) {
+  return simplify(condition.trim()).text;
+}
+function simplify(text) {
+  const { operands, joins } = split(text);
+  if (operands.length === 1) {
+    const only = operands[0];
+    return isWrapped(only) ? simplify(only.slice(1, -1).trim()) : { text: collapse(only) };
+  }
+  const parts = operands.map((operand) => {
+    if (!isWrapped(operand)) return collapse(operand);
+    const inner = simplify(operand.slice(1, -1).trim());
+    if (!inner.join) return inner.text;
+    const redundant = inner.join === "AND" || joins.every((j) => j === "OR");
+    return redundant ? inner.text : `(${inner.text})`;
+  });
+  const mixed = joins.includes("AND") && joins.includes("OR");
+  const joined = parts.map(
+    (part, i) => i ? ` ${joins[i - 1]} ${part}` : part
+  );
+  return { text: joined.join(""), join: mixed ? "OR" : joins[0] };
+}
+function split(text) {
+  const operands = [];
+  const joins = [];
+  let start = 0;
+  for (const { i, char, depth } of unquoted(text)) {
+    if (i < start || depth !== 0 || char !== " ") continue;
+    const join2 = JOIN.exec(text.slice(i, i + 5));
+    if (!join2) continue;
+    operands.push(text.slice(start, i).trim());
+    joins.push(join2[1]);
+    start = i + join2[0].length;
+  }
+  operands.push(text.slice(start).trim());
+  return { operands, joins };
+}
+function isWrapped(text) {
+  return text.startsWith("(") && closing(text, 0) === text.length - 1;
+}
+function closing(text, open) {
+  for (const { i, char, depth } of unquoted(text.slice(open))) {
+    if (char === ")" && depth === 0) return open + i;
+  }
+  return -1;
+}
+function* unquoted(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (QUOTES.includes(char)) {
+      i = endOfQuote(text, i);
+      continue;
+    }
+    if (char === ")") depth--;
+    yield { i, char, depth };
+    if (char === "(") depth++;
+  }
+}
+var QUOTES = ["'", '"', "`"];
+function endOfQuote(text, open) {
+  for (let i = open + 1; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === text[open]) return i;
+  }
+  return text.length;
+}
+function collapse(text) {
+  for (let i = 0; i < text.length - 1; i++) {
+    if (text[i] !== "(" || text[i + 1] !== "(") continue;
+    const outer = closing(text, i);
+    if (outer !== -1 && closing(text, i + 1) === outer - 1) {
+      return collapse(
+        text.slice(0, i) + text.slice(i + 1, outer) + text.slice(outer + 1)
+      );
+    }
+  }
+  return text;
+}
+
+// src/schema/ddl/permissions.ts
+var TABLE_OPERATIONS = [
+  "select",
+  "create",
+  "update",
+  "delete"
+];
+var FIELD_OPERATIONS = ["select", "create", "update"];
+var SESSION = t_exports.object({
+  ac: t_exports.option(t_exports.string()),
+  db: t_exports.option(t_exports.string()),
+  ns: t_exports.option(t_exports.string()),
+  id: t_exports.uuid(),
+  ip: t_exports.option(t_exports.string()),
+  or: t_exports.option(t_exports.string()),
+  rd: t_exports.option(t_exports.record()),
+  tk: t_exports.option(t_exports.object({})),
+  exp: t_exports.option(t_exports.int())
+});
+var WhereRule = class {
+  constructor(build, auth, related = []) {
+    this.build = build;
+    this.auth = auth;
+    this.related = related;
+  }
+};
+function isWhereRule(value) {
+  return value instanceof WhereRule;
+}
+function where(build) {
+  return new WhereRule(build);
+}
+function authenticatedAs(authTable, ...related) {
+  return {
+    where(build) {
+      return new WhereRule(
+        build,
+        authTable,
+        related
+      );
+    }
+  };
+}
+function variable(ctx, name, type) {
+  return actionable({
+    [__ctx]: ctx,
+    [__type]: type,
+    [__display]: () => `$${name}`
+  });
+}
+function unavailable(scope, name) {
+  throw new OrmError(
+    `$${name} is not available in the permissions of a ${scope}: use it in a field's permissions`
+  );
+}
+function literal2(value) {
+  if (value instanceof RecordId2) return `(${value.toString()})`;
+  return typeof value === "string" ? stringLiteral(value) : inlineValue(value);
+}
+function stringLiteral(value) {
+  const quoted = JSON.stringify(value);
+  if (value.includes("'")) return quoted;
+  const body = quoted.slice(1, -1).replace(/\\\\|\\"/g, (pair) => pair === '\\"' ? '"' : pair);
+  return `'${body}'`;
+}
+function renderWhere(rule, scope, env) {
+  const tables2 = { ...env.tables };
+  for (const table of [rule.auth, ...rule.related]) {
+    if (table) tables2[table.tb] = table;
+  }
+  const id = /* @__PURE__ */ Symbol();
+  const ctx = { orm: { tables: tables2 }, id };
+  const row = actionable({
+    [__ctx]: ctx,
+    [__type]: tables2[env.tb]?.schema ?? t_exports.object({}),
+    [__display]: () => "$this"
+  });
+  const field = (name) => {
+    const value = variable(ctx, name, t_exports.any());
+    return scope === "field" ? value : unavailable(scope, name);
+  };
+  const variables = {
+    auth: variable(
+      ctx,
+      "auth",
+      rule.auth ? new RecordType(rule.auth.tb) : t_exports.object({})
+    ),
+    session: variable(ctx, "session", SESSION),
+    token: variable(ctx, "token", t_exports.object({})),
+    access: variable(ctx, "access", t_exports.option(t_exports.string())),
+    // Lazily, so a table's rule is only refused when it reads one.
+    get value() {
+      return field("value");
+    },
+    get before() {
+      return field("before");
+    },
+    get after() {
+      return field("after");
+    }
+  };
+  const condition = rule.build(
+    row,
+    variables
+  );
+  return simplifyCondition(
+    condition[__display](
+      displayContext({ var: literal2, variables: {}, contextId: id })
+    )
+  );
+}
+function guard(rule) {
+  const trimmed = rule.trim();
+  if (/^(FULL|NONE)$/i.test(trimmed)) return trimmed.toUpperCase();
+  if (/^WHERE\b/i.test(trimmed)) return trimmed;
+  return `WHERE ${trimmed}`;
+}
+function renderPermissions(rules, scope, env) {
+  if (typeof rules === "string") return `PERMISSIONS ${rules}`;
+  const allowed = scope === "field" ? FIELD_OPERATIONS : TABLE_OPERATIONS;
+  const clauses = [];
+  for (const [operation, rule] of Object.entries(rules)) {
+    if (rule === void 0) continue;
+    if (!allowed.includes(operation)) {
+      throw new OrmError(
+        `A ${scope} has no ${operation} permission: use ${allowed.join(", ")}`
+      );
+    }
+    const sql = isWhereRule(rule) ? `WHERE ${renderWhere(rule, scope, env)}` : guard(rule);
+    clauses.push(`FOR ${operation} ${sql}`);
+  }
+  return clauses.length ? `PERMISSIONS ${clauses.join(", ")}` : "";
+}
+
+// src/schema/ddl/syntax.ts
+import { escapeIdent as escapeIdent3 } from "surrealdb";
+var PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+function ident(name) {
+  return PLAIN.test(name) ? name : escapeIdent3(name);
+}
+function fieldPath(path) {
+  return path.split(".").map((segment) => {
+    let name = segment;
+    let wildcards = "";
+    while (name.endsWith("[*]")) {
+      name = name.slice(0, -3);
+      wildcards += "[*]";
+    }
+    return ident(name) + wildcards;
+  }).join(".");
+}
+function quote(value, mark = "'") {
+  const text = value.replaceAll("\\", "\\\\");
+  if (mark === "'" && value.includes("'") && !value.includes('"')) {
+    return `"${text}"`;
+  }
+  return `${mark}${text.split(mark).join(`\\${mark}`)}${mark}`;
+}
+
+// src/schema/ddl/print-type.ts
+function printSurqlType(type, inline = false) {
+  return printComposite(type, inline) ?? (type instanceof ObjectType && inline ? printObject(type) : null) ?? LEAF_TYPES.find(([cls]) => type instanceof cls)?.[1] ?? // GraphType and anything else added later: `any` is the only safe
+  // fallback, and it is never wrong — just less precise than it could be.
+  "any";
+}
+function printComposite(type, inline) {
+  if (type instanceof OptionType) {
+    return `option<${printSurqlType(type.schema, inline)}>`;
+  }
+  if (type instanceof SetType) {
+    return `set<${printSurqlType(type.schema)}${bound(type.max)}>`;
+  }
+  if (type instanceof ArrayType) return printArray(type);
+  if (type instanceof RecordType) {
+    const tb = type.tb;
+    if (tb === void 0) return "record";
+    return `record<${(Array.isArray(tb) ? tb : [tb]).map(ident).join(" | ")}>`;
+  }
+  if (type instanceof GeometryType) {
+    return type.kind ? `geometry<${type.kind}>` : "geometry";
+  }
+  if (type instanceof UnionType) return printMembers(type.schema, " | ");
+  if (type instanceof LiteralType) {
+    const value = type.value;
+    return typeof value === "string" ? quote(value) : String(value);
+  }
+  return null;
+}
+function printArray(type) {
+  const schema = type.schema;
+  if (Array.isArray(schema)) return `[${printMembers(schema, ", ")}]`;
+  return `array<${printSurqlType(schema)}${bound(type.max)}>`;
+}
+function printMembers(members, separator) {
+  const printed = members.map((member) => printSurqlType(member, true));
+  return (separator === " | " ? [...new Set(printed)] : printed).join(
+    separator
+  );
+}
+function printObject(type) {
+  const fields = Object.entries(
+    type.schema
+  ).map(([key, field]) => `${ident(key)}: ${printSurqlType(field, true)}`);
+  return `{ ${fields.join(", ")} }`;
+}
+function bound(max) {
+  return max === void 0 ? "" : `, ${max}`;
+}
+var LEAF_TYPES = [
+  [IntType, "int"],
+  [FloatType, "float"],
+  [DecimalType, "decimal"],
+  [NumberType, "number"],
+  [StringType, "string"],
+  [BoolType, "bool"],
+  [DateType, "datetime"],
+  [UuidType, "uuid"],
+  [DurationType, "duration"],
+  [BytesType, "bytes"],
+  [PointType, "geometry<point>"],
+  [ObjectType, "object"],
+  // SurrealDB has no `range<T>` — only a bare `range`.
+  [RangeType, "range"],
+  [NullType, "null"],
+  [NoneType, "none"],
+  [AnyType, "any"]
+];
+
 export {
   OrmError,
   ValidationError,
@@ -3415,5 +3728,13 @@ export {
   prefixedFilter,
   patchTableDdl,
   EdgeSchema,
-  edge
+  edge,
+  WhereRule,
+  where,
+  authenticatedAs,
+  renderPermissions,
+  ident,
+  fieldPath,
+  quote,
+  printSurqlType
 };

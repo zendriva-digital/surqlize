@@ -1,5 +1,5 @@
 import { RecordIdValue, RecordId } from 'surrealdb';
-import { L as LiveMessage, O as Orm, C as CreateInput, S as SelectQuery, W as WorkableContext } from './standard-schema-BtCNboat.cjs';
+import { L as LiveMessage, O as Orm, C as CreateInput, S as SelectQuery, W as WorkableContext } from './standard-schema-BQtaJimA.cjs';
 
 /** One write waiting to be sent. */
 type OutboxOp = {

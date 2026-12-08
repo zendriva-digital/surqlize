@@ -31,8 +31,10 @@ import {
   joiningFilter,
   patchTableDdl,
   prefixedFilter,
+  printSurqlType,
   processSetOperators,
   registerModelClass,
+  renderPermissions,
   renderValue,
   resolveAccessType,
   resolveSubjectSchema,
@@ -40,7 +42,7 @@ import {
   sanitizeWorkable,
   t_exports,
   throwIfInvalid
-} from "./chunk-EQBUA4DZ.js";
+} from "./chunk-D37N3JG6.js";
 
 // src/schema/orm.ts
 import {
@@ -2896,14 +2898,36 @@ var TableSchema = class _TableSchema {
   rawComputedStatements(overwrite = false) {
     return Object.entries(this._computed).filter(([, def]) => def.expression instanceof SurqlExpression).map(([name, def]) => [
       name,
-      `DEFINE FIELD ${overwrite ? "OVERWRITE " : ""}${escapeIdent4(name)} ON TABLE ${escapeIdent4(this.tb)} COMPUTED ${def.expression.sql.trim()};`
+      `${this.computedHead(name, def, overwrite)} ${def.expression.sql.trim()}${this.computedTail(def)};`
     ]);
+  }
+  /**
+   * The start of a computed field's definition, up to and including
+   * `COMPUTED`. The declared type is part of it, so the database checks what
+   * the expression yields instead of accepting anything.
+   */
+  computedHead(name, def, overwrite) {
+    return `DEFINE FIELD ${overwrite ? "OVERWRITE " : ""}${escapeIdent4(name)} ON TABLE ${escapeIdent4(this.tb)} TYPE ${printSurqlType(def.type)} COMPUTED`;
+  }
+  /** The permissions and comment the computed field's type carries, if any. */
+  computedTail(def) {
+    const { permissions, comment } = def.type.ddl;
+    const parts = [];
+    if (permissions) {
+      const clause = renderPermissions(permissions, "field", {
+        tb: this.tb,
+        tables: {}
+      });
+      if (clause) parts.push(clause);
+    }
+    if (comment) parts.push(`COMMENT '${comment.replaceAll("'", "\\'")}'`);
+    return parts.length ? ` ${parts.join(" ")}` : "";
   }
   // biome-ignore lint/suspicious/noExplicitAny: accepts an ORM over any tables
   computedStatements(orm2) {
     return Object.entries(this._computed).map(([name, def]) => {
       if (def.expression instanceof SurqlExpression) {
-        return `DEFINE FIELD OVERWRITE ${escapeIdent4(name)} ON TABLE ${escapeIdent4(this.tb)} COMPUTED ${def.expression.sql.trim()}`;
+        return `${this.computedHead(name, def, true)} ${def.expression.sql.trim()}${this.computedTail(def)}`;
       }
       const id = /* @__PURE__ */ Symbol();
       const row = actionable({
@@ -2915,7 +2939,7 @@ var TableSchema = class _TableSchema {
       const sql = expression[__display](
         displayContext({ var: inlineValue, variables: {}, contextId: id })
       );
-      return `DEFINE FIELD OVERWRITE ${escapeIdent4(name)} ON TABLE ${escapeIdent4(this.tb)} COMPUTED (${sql})`;
+      return `${this.computedHead(name, def, true)} (${sql})${this.computedTail(def)}`;
     });
   }
   // A table is immutable (`computed()` returns a new one), so what it derives
@@ -3312,7 +3336,7 @@ var Orm = class _Orm {
   }
   // Method
   async transaction(cb) {
-    const { Transaction: Tx } = await import("./transaction-T6IZQNPZ.js");
+    const { Transaction: Tx } = await import("./transaction-OI64YITS.js");
     const surrealTx = await this.surreal.beginTransaction();
     const tx = new Tx(surrealTx, this.tables, this.lookup, {
       validate: this.validation
