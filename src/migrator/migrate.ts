@@ -3,6 +3,7 @@ import type { DefinableSchema } from "../schema/ddl/define";
 import type { DatabaseEntity } from "../schema/ddl/entities";
 import { type Diff, type DiffOptions, diff } from "./diff";
 import { introspect, MIGRATIONS_TABLE } from "./introspect";
+import { printedByDatabase } from "./printed";
 import { unrestorableAccess } from "./secrets";
 
 /** A migration that has been applied, as recorded in the database. */
@@ -40,7 +41,11 @@ export async function plan(
 	options: DiffOptions = {},
 ): Promise<MigrationPlan> {
 	const current = await introspect(surreal);
-	const result = diff(schemas, current, options);
+	const printed =
+		options.compareAsPrinted && !options.printed
+			? await printedByDatabase(surreal, schemas)
+			: options.printed;
+	const result = diff(schemas, current, { ...options, printed });
 
 	return { ...result, hasChanges: result.up.length > 0 };
 }

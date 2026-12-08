@@ -230,8 +230,10 @@ The field must exist in the database before it can be read. Create it with `db.d
 
 ```typescript illustrative
 await db.defineComputed();
-// DEFINE FIELD OVERWRITE fullName ON TABLE user COMPUTED (string::concat($this.first, " ", $this.last))
+// DEFINE FIELD OVERWRITE fullName ON TABLE user TYPE string COMPUTED (string::concat($this.first, " ", $this.last))
 ```
+
+The type given to `computed()` is written into the definition, so SurrealDB checks what the expression yields. Permissions and a comment set on that type (`t.option(t.string()).permissions({ select: "..." })`) are written too. An expression given as raw SurrealQL with `expr("...")` takes part in `plan` and `migrate` like any other field.
 
 Notes:
 
@@ -1401,6 +1403,8 @@ bunx surqlize rollback   # undo the most recent migration
 ```
 
 A schema is a module that exports the tables and edges to manage. Running `plan` again after `migrate` reports nothing to do, so a change that fails part-way is recovered by planning again. A field renamed with `.was("old")` is migrated by copying its values, not by dropping it. Database settings come from `surqlize.config.ts`, then `SURREAL_*` environment variables, then flags, and `-e <name>` selects a named environment.
+
+SurrealDB rewrites the expressions it stores (`IN` becomes `INSIDE`, parentheses it does not need are dropped, a closure parameter gains its type), so a definition that was applied unchanged can read back differently from how it was written, and `plan` would list it again. Pass `{ compareAsPrinted: true }` to `plan()` or `migrate()` from `surqlize/migrate` to compare each definition as the database itself prints it: the declared schema is applied to a scratch database on the same server, read back and removed. The session must be allowed to define and remove a database.
 
 A signing key in an access method is applied but never printed by `plan` or kept in the migration history; from `surqlize/migrate`, `plan()` returns the text that is safe to show as `display`. SurrealDB does not reveal a key once it is stored, so `rollback` refuses a migration that would restore an access method with a hidden key, and names it. Recreate that access by hand, then delete the migration from `_migrations`.
 

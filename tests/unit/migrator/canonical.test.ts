@@ -109,6 +109,21 @@ describe("Spelling differences that mean nothing", () => {
 		).toBe(true);
 	});
 
+	test("the type of a computed field is normalised up to COMPUTED", () => {
+		expect(
+			equivalent(
+				"DEFINE FIELD name ON TABLE staff TYPE option<string> COMPUTED array::first($this.names);",
+				"DEFINE FIELD name ON staff TYPE none | string COMPUTED array::first($this.names) PERMISSIONS FULL",
+			),
+		).toBe(true);
+		expect(
+			equivalent(
+				"DEFINE FIELD name ON TABLE staff TYPE option<string> COMPUTED array::first($this.names);",
+				"DEFINE FIELD name ON staff TYPE none | int COMPUTED array::first($this.names) PERMISSIONS FULL",
+			),
+		).toBe(false);
+	});
+
 	test("a field named permissions is not taken for the PERMISSIONS clause", () => {
 		expect(
 			equivalent(

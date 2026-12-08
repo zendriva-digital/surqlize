@@ -10,3 +10,5 @@ export type { CurrentSchema, CurrentTable } from "./introspect";
 export { introspect, MIGRATIONS_TABLE } from "./introspect";
 export type { AppliedMigration, MigrationPlan } from "./migrate";
 export { applied, checksum, migrate, plan, rollback } from "./migrate";
+export type { PrintedDefinitions } from "./printed";
+export { printedByDatabase } from "./printed";

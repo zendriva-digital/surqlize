@@ -79,7 +79,7 @@ function normaliseDuration(text: string): string {
 
 /** Clauses that can follow a field's type, marking where the type ends. */
 const AFTER_TYPE =
-	/\s+(FLEXIBLE|DEFAULT|VALUE|READONLY|REFERENCE|ASSERT|PERMISSIONS|COMMENT)\b/i;
+	/\s+(FLEXIBLE|DEFAULT|VALUE|COMPUTED|READONLY|REFERENCE|ASSERT|PERMISSIONS|COMMENT)\b/i;
 
 /** Textual rewrites that apply to the whole statement. */
 const RULES: [RegExp, string][] = [

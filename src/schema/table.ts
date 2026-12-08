@@ -26,6 +26,8 @@ import {
 } from "../validation";
 import type { EventOptions } from "./ddl/event-ddl";
 import type { IndexOptions } from "./ddl/index-ddl";
+import { renderPermissions } from "./ddl/permissions";
+import { printSurqlType } from "./ddl/print-type";
 import {
 	patchTableDdl,
 	type TableDdl,
@@ -213,14 +215,42 @@ export class TableSchema<
 			.filter(([, def]) => def.expression instanceof SurqlExpression)
 			.map(([name, def]) => [
 				name,
-				`DEFINE FIELD ${overwrite ? "OVERWRITE " : ""}${escapeIdent(name)} ON TABLE ${escapeIdent(this.tb)} COMPUTED ${(def.expression as SurqlExpression).sql.trim()};`,
+				`${this.computedHead(name, def, overwrite)} ${(def.expression as SurqlExpression).sql.trim()}${this.computedTail(def)};`,
 			]);
+	}
+
+	/**
+	 * The start of a computed field's definition, up to and including
+	 * `COMPUTED`. The declared type is part of it, so the database checks what
+	 * the expression yields instead of accepting anything.
+	 */
+	private computedHead(
+		name: string,
+		def: ComputedDefinition,
+		overwrite: boolean,
+	): string {
+		return `DEFINE FIELD ${overwrite ? "OVERWRITE " : ""}${escapeIdent(name)} ON TABLE ${escapeIdent(this.tb)} TYPE ${printSurqlType(def.type)} COMPUTED`;
+	}
+
+	/** The permissions and comment the computed field's type carries, if any. */
+	private computedTail(def: ComputedDefinition): string {
+		const { permissions, comment } = def.type.ddl;
+		const parts: string[] = [];
+		if (permissions) {
+			const clause = renderPermissions(permissions, "field", {
+				tb: this.tb,
+				tables: {},
+			});
+			if (clause) parts.push(clause);
+		}
+		if (comment) parts.push(`COMMENT '${comment.replaceAll("'", "\\'")}'`);
+		return parts.length ? ` ${parts.join(" ")}` : "";
 	}
 	// biome-ignore lint/suspicious/noExplicitAny: accepts an ORM over any tables
 	computedStatements(orm: Orm<any>): string[] {
 		return Object.entries(this._computed).map(([name, def]) => {
 			if (def.expression instanceof SurqlExpression) {
-				return `DEFINE FIELD OVERWRITE ${escapeIdent(name)} ON TABLE ${escapeIdent(this.tb)} COMPUTED ${def.expression.sql.trim()}`;
+				return `${this.computedHead(name, def, true)} ${def.expression.sql.trim()}${this.computedTail(def)}`;
 			}
 			const id = Symbol();
 			const row = actionable({
@@ -235,7 +265,7 @@ export class TableSchema<
 			const sql = expression[__display](
 				displayContext({ var: inlineValue, variables: {}, contextId: id }),
 			);
-			return `DEFINE FIELD OVERWRITE ${escapeIdent(name)} ON TABLE ${escapeIdent(this.tb)} COMPUTED (${sql})`;
+			return `${this.computedHead(name, def, true)} (${sql})${this.computedTail(def)}`;
 		});
 	}
 

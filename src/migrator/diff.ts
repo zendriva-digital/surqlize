@@ -69,7 +69,28 @@ export interface DiffOptions {
 	 * explicitly.
 	 */
 	removeMissing?: boolean;
+	/**
+	 * Compare each declared definition as the database prints it, not as it was
+	 * written. `plan` and `migrate` fill {@link DiffOptions.printed} when this is
+	 * set, by applying the declared schema to a scratch database on the same
+	 * server and reading it back; the session must be allowed to define and
+	 * remove a database.
+	 *
+	 * Without it the comparison relies on text rules, which cannot follow every
+	 * way SurrealDB rewrites an expression, so an unchanged definition can be
+	 * planned again.
+	 */
+	compareAsPrinted?: boolean;
+	/**
+	 * The text the database prints for each declared definition, from
+	 * `printedByDatabase`. Set by `plan` and `migrate`; pass it yourself only
+	 * when calling {@link diff} directly.
+	 */
+	printed?: ReadonlyMap<string, string>;
 }
+
+/** The printed definitions of the diff that is running, when it has any. */
+let printedDefinitions: ReadonlyMap<string, string> | undefined;
 
 /**
  * Compare a set of schemas against the database's current state.
@@ -83,6 +104,19 @@ export function diff(
 	definitions: (DefinableSchema | DatabaseEntity)[],
 	current: CurrentSchema,
 	options: DiffOptions = {},
+): Diff {
+	printedDefinitions = options.printed;
+	try {
+		return compare(definitions, current, options);
+	} finally {
+		printedDefinitions = undefined;
+	}
+}
+
+function compare(
+	definitions: (DefinableSchema | DatabaseEntity)[],
+	current: CurrentSchema,
+	options: DiffOptions,
 ): Diff {
 	const drafts: Draft[] = [];
 	const schemas = definitions.filter(isTableSchema);
@@ -709,5 +743,23 @@ function storedName(name: string): string {
 
 /** Whether two definitions describe the same thing. */
 function same(a: string, b: string): boolean {
-	return canonicalise(a) === canonicalise(b);
+	if (canonicalise(a) === canonicalise(b)) return true;
+	if (!printedDefinitions) return false;
+
+	const left = printedDefinitions.get(printedKey(a)) ?? a;
+	const right = printedDefinitions.get(printedKey(b)) ?? b;
+	return canonicalise(left) === canonicalise(right);
+}
+
+/**
+ * The key a declared definition is looked up by: its canonical text without
+ * `OVERWRITE` or `IF NOT EXISTS`, which say how to apply it, not what it is.
+ */
+export function printedKey(statement: string): string {
+	return canonicalise(
+		statement.replace(
+			/^(\s*DEFINE\s+\w+)\s+(?:OVERWRITE|IF\s+NOT\s+EXISTS)\s+/i,
+			"$1 ",
+		),
+	);
 }

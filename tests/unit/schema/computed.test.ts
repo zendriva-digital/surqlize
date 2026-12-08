@@ -71,14 +71,14 @@ describe("TableSchema.computed()", () => {
 	test("the expression is rendered against $this", () => {
 		const [fullName] = user.computedStatements(db);
 		expect(fullName).toBe(
-			'DEFINE FIELD OVERWRITE fullName ON TABLE user COMPUTED (string::concat($this.first, " ", $this.last))',
+			'DEFINE FIELD OVERWRITE fullName ON TABLE user TYPE string COMPUTED (string::concat($this.first, " ", $this.last))',
 		);
 	});
 
 	test("subqueries refer to the computed row as $parent, with values inlined", () => {
 		const [, postCount] = user.computedStatements(db);
 		expect(postCount).toBe(
-			"DEFINE FIELD OVERWRITE postCount ON TABLE user COMPUTED (array::len(((SELECT VALUE $this.id FROM post WHERE $this.author = $parent.id))))",
+			"DEFINE FIELD OVERWRITE postCount ON TABLE user TYPE number COMPUTED (array::len(((SELECT VALUE $this.id FROM post WHERE $this.author = $parent.id))))",
 		);
 		expect(postCount).toContain("$parent.id");
 		expect(postCount).not.toMatch(/\$_v\d/);
@@ -93,15 +93,32 @@ describe("TableSchema.computed()", () => {
 		expect(member.rawComputedStatements()).toEqual([
 			[
 				"permissions",
-				"DEFINE FIELD permissions ON TABLE member COMPUTED array::distinct($this.grants);",
+				"DEFINE FIELD permissions ON TABLE member TYPE array<string> COMPUTED array::distinct($this.grants);",
 			],
 		]);
 		expect(member.computedStatements(db)).toEqual([
-			"DEFINE FIELD OVERWRITE permissions ON TABLE member COMPUTED array::distinct($this.grants)",
+			"DEFINE FIELD OVERWRITE permissions ON TABLE member TYPE array<string> COMPUTED array::distinct($this.grants)",
 		]);
 		expect(schemaStatements(member).map((s) => s.sql)).toContain(
-			"DEFINE FIELD permissions ON TABLE member COMPUTED array::distinct($this.grants);",
+			"DEFINE FIELD permissions ON TABLE member TYPE array<string> COMPUTED array::distinct($this.grants);",
 		);
+	});
+
+	test("a computed field carries the permissions and comment of its type", () => {
+		const member = table("member", { grants: t.array(t.string()) }).computed(
+			"secret",
+			t
+				.option(t.string())
+				.permissions({ select: "'staff:manage' IN $auth.caps" })
+				.comment("only for managers"),
+			expr("array::first($this.grants)"),
+		);
+		expect(member.rawComputedStatements()).toEqual([
+			[
+				"secret",
+				"DEFINE FIELD secret ON TABLE member TYPE option<string> COMPUTED array::first($this.grants) PERMISSIONS FOR select WHERE 'staff:manage' IN $auth.caps COMMENT 'only for managers';",
+			],
+		]);
 	});
 
 	test("a table without computed fields has no statements", () => {

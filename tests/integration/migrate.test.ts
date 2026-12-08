@@ -7,7 +7,7 @@ import {
 	plan,
 	rollback,
 } from "../../src/migrator/migrate";
-import { access } from "../../src/schema/ddl/entities";
+import { access, storedFunction } from "../../src/schema/ddl/entities";
 import { withTestDb } from "./setup";
 
 describe("Applying and reversing migrations", () => {
@@ -51,9 +51,8 @@ describe("Applying and reversing migrations", () => {
 			[{ fields: Record<string, string> }]
 		>("INFO FOR TABLE member;");
 		expect(info.fields.permissions).toContain(
-			"COMPUTED array::distinct($this.grants)",
+			"TYPE array<string> COMPUTED array::distinct($this.grants)",
 		);
-		expect(info.fields.permissions).not.toContain("TYPE");
 		expect(
 			(await plan(db().surreal, [member("array::distinct($this.grants)")])).up,
 		).toEqual([]);
@@ -62,8 +61,70 @@ describe("Applying and reversing migrations", () => {
 			member("array::sort($this.grants)"),
 		]);
 		expect(changed.up).toEqual([
-			"DEFINE FIELD OVERWRITE permissions ON TABLE member COMPUTED array::sort($this.grants);",
+			"DEFINE FIELD OVERWRITE permissions ON TABLE member TYPE array<string> COMPUTED array::sort($this.grants);",
 		]);
+	});
+
+	test("compared as the database prints them, definitions it rewrites are not planned again", async () => {
+		const rule = "'staff:manage' IN $auth.caps";
+		const staff = table("staff", { permission: t.int().default(0) })
+			.computed(
+				"level",
+				t.option(t.string()).permissions({ select: rule }),
+				expr("IF $this.permission > 0 THEN 'some' ELSE NONE END"),
+			)
+			.permissions({
+				select: `$auth.id IN (->staff_user.out) OR ${rule}`,
+				create: rule,
+				update: rule,
+				delete: rule,
+			})
+			.event("touched", {
+				on: ["CREATE", "DELETE"],
+				body: "UPDATE ($after.id ?? $before.id) SET permission = 0 RETURN NONE;",
+			});
+		const capsOf = storedFunction("fn::caps_of", {
+			args: [["bits", "option<int>"]],
+			body: "RETURN array::filter(['a', 'b'], |$cap| $bits != NONE AND $cap != 'b');",
+		});
+		const schema = [capsOf, staff];
+		const [home] = await db().surreal.query<[string]>("RETURN session::db();");
+
+		await migrate(db().surreal, schema, { compareAsPrinted: true });
+
+		expect((await plan(db().surreal, schema)).up.length).toBeGreaterThan(0);
+		expect(
+			(await plan(db().surreal, schema, { compareAsPrinted: true })).up,
+		).toEqual([]);
+		expect(
+			await migrate(db().surreal, schema, { compareAsPrinted: true }),
+		).toBeNull();
+
+		const changed = await plan(
+			db().surreal,
+			[
+				storedFunction("fn::caps_of", {
+					args: [["bits", "option<int>"]],
+					body: "RETURN array::filter(['a', 'c'], |$cap| $bits != NONE AND $cap != 'c');",
+				}),
+				staff,
+			],
+			{ compareAsPrinted: true },
+		);
+		expect(changed.up).toHaveLength(1);
+		expect(changed.up[0]).toStartWith("DEFINE FUNCTION OVERWRITE fn::caps_of");
+
+		const [databases] =
+			await db().surreal.query<[{ databases: Record<string, string> }]>(
+				"INFO FOR NS;",
+			);
+		expect(
+			Object.keys(databases.databases).filter((name) =>
+				name.startsWith("surqlize_printed_"),
+			),
+		).toEqual([]);
+		const [after] = await db().surreal.query<[string]>("RETURN session::db();");
+		expect(after).toBe(home);
 	});
 
 	test("migrate is a no-op once the database matches", async () => {

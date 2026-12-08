@@ -151,7 +151,7 @@ describe("generateSchema", () => {
 			"DEFINE FIELD OVERWRITE name ON TABLE user TYPE string;",
 		);
 		expect(out[2]).toMatch(
-			/^DEFINE FIELD OVERWRITE shout ON TABLE user COMPUTED/,
+			/^DEFINE FIELD OVERWRITE shout ON TABLE user TYPE string COMPUTED/,
 		);
 	});
 
